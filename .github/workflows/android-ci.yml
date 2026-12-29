@@ -33,3 +33,5 @@ jobs:
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Android lint
         run: gradle --no-daemon :app:lintDebug
+      - name: Compile release variant
+        run: gradle --no-daemon :app:compileReleaseKotlin

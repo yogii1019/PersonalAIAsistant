@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.data.database.ChatMessageEntity
+import com.example.util.isAppCheckConfigured
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -125,7 +126,7 @@ class GeminiEngine : AIEngine {
             val bytes = Base64.decode(mediaData, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (e: Exception) {
-            Log.w(GEMINI_TAG, "Failed to decode attached image bitmap", e)
+            Log.w(GEMINI_TAG, "Failed to decode attached image bitmap")
             null
         }
     }
@@ -155,6 +156,11 @@ class GeminiEngine : AIEngine {
         onChunkReceived: (String) -> Unit,
         onReset: () -> Unit
     ): String = withContext(Dispatchers.IO) {
+        if (!isAppCheckConfigured()) {
+            val error = "Error: Firebase App Check is not configured. Restart the app or verify Firebase setup."
+            onChunkReceived(error)
+            return@withContext error
+        }
         val storedModel = SecureStorage.decryptString(context, "ai_model", PRIMARY_MODEL_NAME)
         val (primaryName, primaryLevel) = resolvePrimaryModelConfig(storedModel)
 
@@ -202,7 +208,7 @@ class GeminiEngine : AIEngine {
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 if (fallbackModel == null) throw e
-                Log.w(GEMINI_TAG, "Primary model $primaryName timed out; failing over to $FALLBACK_MODEL_NAME", e)
+                Log.w(GEMINI_TAG, "Primary model $primaryName timed out; failing over to $FALLBACK_MODEL_NAME")
                 if (emittedPrimaryChunk) onReset()
                 withTimeout(FALLBACK_TIMEOUT_MS) { streamFrom(fallbackModel, isPrimary = false) }
             } catch (e: CancellationException) {
@@ -211,7 +217,7 @@ class GeminiEngine : AIEngine {
                 if (fallbackModel == null || !isTransientAiFailure(e)) {
                     throw e
                 }
-                Log.w(GEMINI_TAG, "Primary model $primaryName hit transient error; failing over to $FALLBACK_MODEL_NAME", e)
+                Log.w(GEMINI_TAG, "Primary model $primaryName hit transient error; failing over to $FALLBACK_MODEL_NAME")
                 if (emittedPrimaryChunk) onReset()
                 withTimeout(FALLBACK_TIMEOUT_MS) { streamFrom(fallbackModel, isPrimary = false) }
             }
@@ -223,19 +229,29 @@ class GeminiEngine : AIEngine {
             }
             return@withContext result
         } catch (e: TimeoutCancellationException) {
-            Log.e(GEMINI_TAG, "Gemini streaming timed out", e)
+            Log.e(GEMINI_TAG, "Gemini streaming timed out")
             val msg = "Error: Request timed out. Please check your connection and try again."
             onChunkReceived(msg)
             return@withContext msg
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(GEMINI_TAG, "Firebase AI Logic streaming failed", e)
-            val msg = "Error: ${e.localizedMessage ?: "Failed to generate response via Firebase AI Logic."}"
+            Log.e(GEMINI_TAG, "Firebase AI Logic streaming failed")
+            val msg = when (e) {
+                is QuotaExceededException -> "Error: Gemini quota exceeded. Please try again later."
+                else -> "Error: Gemini request failed. Check network and Firebase App Check configuration."
+            }
             onChunkReceived(msg)
             return@withContext msg
         }
     }
+}
+
+internal fun openAiHttpError(code: Int): String = when (code) {
+    401, 403 -> "Error: OpenAI authorization failed. Verify your API key."
+    429 -> "Error: OpenAI rate limit or quota exceeded. Try again later."
+    in 500..599 -> "Error: OpenAI service unavailable. Try again later."
+    else -> "Error: OpenAI request failed (HTTP $code). Check model and settings."
 }
 
 class OpenAiEngine : AIEngine {
@@ -320,18 +336,19 @@ class OpenAiEngine : AIEngine {
                 .post(body)
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                val errorBody = response.body?.string() ?: ""
-                val msg = "Error connecting to OpenAI ($modelName): ${response.code} $errorBody"
-                onChunkReceived(msg)
-                return@withContext msg
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val msg = openAiHttpError(response.code)
+                    onChunkReceived(msg)
+                    return@withContext msg
+                }
+                val responseBody = response.body ?: throw IllegalStateException("Missing response body")
+                return@withContext parseOpenAiStream(responseBody, onChunkReceived)
             }
-
-            val responseBody = response.body ?: throw Exception("Null OpenAI response body")
-            return@withContext parseOpenAiStream(responseBody, onChunkReceived)
-        } catch (e: Exception) {
-            val msg = "OpenAI Stream Error: ${e.localizedMessage ?: "Connection Timeout"}"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            val msg = "Error: OpenAI request failed. Check connection and settings."
             onChunkReceived(msg)
             return@withContext msg
         }

@@ -36,6 +36,13 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    val settingError by viewModel.settingError.collectAsState()
+    LaunchedEffect(settingError) {
+        settingError?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.dismissSettingError()
+        }
+    }
 
     // Configuration state variables
     val provider by viewModel.aiProvider.collectAsState()
@@ -218,8 +225,9 @@ fun SettingsScreen(
 
                         Button(
                             onClick = {
-                                viewModel.updateSetting("custom_openai_key", apiKeyText.trim())
-                                Toast.makeText(context, "OpenAI API Key Secured", Toast.LENGTH_SHORT).show()
+                                viewModel.updateSetting("custom_openai_key", apiKeyText.trim()) {
+                                    Toast.makeText(context, "OpenAI API Key setting saved", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
                             modifier = Modifier

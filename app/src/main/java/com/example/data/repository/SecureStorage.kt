@@ -1,11 +1,10 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import android.util.Log
-import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -13,118 +12,99 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 object SecureStorage {
-    private const val TAG = "SecureStorage"
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "NovaSecureKey"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val PREFS_NAME = "nova_secure_prefs"
 
-    init {
-        try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
-            keyStore.load(null)
-            if (!keyStore.containsAlias(ALIAS)) {
-                val keyGenerator = KeyGenerator.getInstance(
-                    KeyProperties.KEY_ALGORITHM_AES,
-                    ANDROID_KEYSTORE
-                )
-                val spec = KeyGenParameterSpec.Builder(
-                    ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
+    private fun getSecretKey(): SecretKey? = try {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
+        keyStore.load(null)
+        if (!keyStore.containsAlias(ALIAS)) {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            generator.init(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
                     .build()
-                keyGenerator.init(spec)
-                keyGenerator.generateKey()
-                Log.d(TAG, "Generated secure master key in KeyStore.")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error initializing Android Keystore. Falling back to software obfuscation.", e)
-        }
-    }
-
-    private fun getSecretKey(): SecretKey? {
-        return try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
-            keyStore.load(null)
+            )
+            generator.generateKey()
+        } else {
             keyStore.getKey(ALIAS, null) as? SecretKey
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to retrieve SecretKey from KeyStore.", e)
-            null
         }
+    } catch (_: Exception) {
+        null
     }
 
-    fun encryptString(context: Context, key: String, plainText: String) {
-        val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val secretKey = getSecretKey()
-        if (secretKey == null) {
-            // Software obfuscation fallback if Keystore fails
-            val obfuscated = Base64.encodeToString(plainText.toByteArray(StandardCharsets.UTF_8), Base64.DEFAULT)
-            sharedPrefs.edit().putString(key, obfuscated).putString("${key}_iv", "fallback").apply()
-            return
-        }
+    private fun store(context: Context) = SecurePreferenceStore(
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), ::getSecretKey
+    )
 
-        try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            val encryptedBytes = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
-            
-            val encryptedString = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
-            val ivString = Base64.encodeToString(iv, Base64.NO_WRAP)
+    @Synchronized
+    fun encryptString(context: Context, key: String, plainText: String): Boolean =
+        store(context).write(key, plainText)
 
-            sharedPrefs.edit()
-                .putString(key, encryptedString)
-                .putString("${key}_iv", ivString)
-                .apply()
-            Log.d(TAG, "Successfully encrypted and saved key: $key")
-        } catch (e: Exception) {
-            Log.e(TAG, "Encryption failed for $key", e)
-            // Save obfuscated as a last-resort fallback
-            val obfuscated = Base64.encodeToString(plainText.toByteArray(StandardCharsets.UTF_8), Base64.DEFAULT)
-            sharedPrefs.edit().putString(key, obfuscated).putString("${key}_iv", "fallback").apply()
-        }
-    }
+    @Synchronized
+    fun decryptString(context: Context, key: String, defaultValue: String = ""): String =
+        store(context).read(key, defaultValue)
 
-    fun decryptString(context: Context, key: String, defaultValue: String = ""): String {
-        val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val encryptedString = sharedPrefs.getString(key, null) ?: return defaultValue
-        val ivString = sharedPrefs.getString("${key}_iv", null) ?: return defaultValue
+    @Synchronized
+    fun clearKey(context: Context, key: String): Boolean = store(context).remove(key)
+}
 
-        if (ivString == "fallback") {
-            return try {
-                val decoded = Base64.decode(encryptedString, Base64.DEFAULT)
-                String(decoded, StandardCharsets.UTF_8)
-            } catch (e: Exception) {
-                defaultValue
+/** Keeps the original AES-GCM format; legacy reversible entries are never returned without migration. */
+internal class SecurePreferenceStore(
+    private val prefs: SharedPreferences,
+    private val keyProvider: () -> SecretKey?
+) {
+    fun write(key: String, value: String): Boolean = try {
+        if (value.isEmpty()) {
+            remove(key)
+        } else {
+            val secret = keyProvider()
+            if (secret == null) {
+                false
+            } else {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, secret)
+                val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+                prefs.edit()
+                    .putString(key, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                    .putString("${key}_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                    .commit()
             }
         }
+    } catch (_: Exception) {
+        false
+    }
 
-        val secretKey = getSecretKey() ?: return defaultValue
-
+    fun read(key: String, defaultValue: String): String {
+        val stored = prefs.getString(key, null) ?: return defaultValue
+        val iv = prefs.getString("${key}_iv", null) ?: return defaultValue
+        if (iv == "fallback") {
+            val legacy = try {
+                String(Base64.decode(stored, Base64.DEFAULT), Charsets.UTF_8)
+            } catch (_: Exception) {
+                null
+            }
+            if (legacy != null && write(key, legacy)) return legacy
+            // Fail closed and discard the old reversible value if secure migration fails.
+            remove(key)
+            return defaultValue
+        }
         return try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val iv = Base64.decode(ivString, Base64.NO_WRAP)
-            val gcmSpec = GCMParameterSpec(128, iv)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, gcmSpec)
-
-            val encryptedBytes = Base64.decode(encryptedString, Base64.NO_WRAP)
-            val decryptedBytes = cipher.doFinal(encryptedBytes)
-            String(decryptedBytes, StandardCharsets.UTF_8)
-        } catch (e: Exception) {
-            Log.e(TAG, "Decryption failed for $key, trying fallback decoding...", e)
-            try {
-                val decoded = Base64.decode(encryptedString, Base64.DEFAULT)
-                String(decoded, StandardCharsets.UTF_8)
-            } catch (fallbackEx: Exception) {
-                defaultValue
-            }
+            val secret = keyProvider() ?: return defaultValue
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(stored, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            defaultValue
         }
     }
 
-    fun clearKey(context: Context, key: String) {
-        val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        sharedPrefs.edit().remove(key).remove("${key}_iv").apply()
+    fun remove(key: String): Boolean = try {
+        prefs.edit().remove(key).remove("${key}_iv").commit()
+    } catch (_: Exception) {
+        false
     }
 }
