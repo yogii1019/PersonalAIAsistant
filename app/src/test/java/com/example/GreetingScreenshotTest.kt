@@ -1,5 +1,10 @@
 package com.example
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import com.example.ui.theme.MyApplicationTheme
@@ -25,7 +30,7 @@ class GreetingScreenshotTest {
       MyApplicationTheme {
         androidx.compose.material3.Surface(
           color = androidx.compose.material3.MaterialTheme.colorScheme.background,
-          modifier = androidx.compose.foundation.layout.fillMaxSize()
+          modifier = Modifier.fillMaxSize()
         ) {
           androidx.compose.foundation.layout.Box(
             contentAlignment = androidx.compose.ui.Alignment.Center
@@ -35,13 +40,14 @@ class GreetingScreenshotTest {
               fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
               letterSpacing = 4.sp,
               fontSize = 24.sp,
-              color = androidx.compose.ui.text.font.Color?.let { androidx.compose.material3.MaterialTheme.colorScheme.primary } ?: androidx.compose.ui.graphics.Color.Red
+              color = androidx.compose.material3.MaterialTheme.colorScheme.primary
             )
           }
         }
       }
     }
 
+    composeTestRule.onNodeWithText("NOVA ACTIVATED").assertIsDisplayed()
     composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")
   }
 }
