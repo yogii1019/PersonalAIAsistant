@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,6 +75,10 @@ fun HomeScreen(
             lastSessionId = currentSessionId
             activeTab = "chat"
         }
+    }
+
+    BackHandler(enabled = activeTab != "home") {
+        activeTab = "home"
     }
 
     Box(
@@ -145,6 +156,37 @@ fun HomeTabContent(
     onNavigateToOffline: () -> Unit,
     onNavigateToChatTab: () -> Unit
 ) {
+    val context = LocalContext.current
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            viewModel.startListening()
+        } else {
+            Toast.makeText(
+                context,
+                "Microphone permission is required for voice input",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val onVoiceToggle: () -> Unit = {
+        if (isListening) {
+            viewModel.stopListening()
+        } else {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                viewModel.startListening()
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
     // Animated Personalized Greeting based on time of day
     val greeting = remember {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -228,7 +270,7 @@ fun HomeTabContent(
                     isGenerating = false, // Or dynamic generation state if exposed
                     micRssLevel = micRss,
                     modifier = Modifier.clickable {
-                        viewModel.toggleVoiceListening()
+                        onVoiceToggle()
                     }
                 )
 
@@ -265,7 +307,7 @@ fun HomeTabContent(
                     modifier = Modifier
                         .size(110.dp)
                         .clickable {
-                            viewModel.toggleVoiceListening()
+                            onVoiceToggle()
                         }
                         .testTag("main_mic_button"),
                     contentAlignment = Alignment.Center
@@ -495,6 +537,39 @@ fun HomeTabContent(
 fun MemoryTabContent(viewModel: AssistantViewModel) {
     val sessions by viewModel.sessions.collectAsState()
 
+    val groupedSessions = remember(sessions) {
+        val now = Calendar.getInstance()
+        val startOfToday = (now.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val startOfYesterday = startOfToday - 24L * 60 * 60 * 1000
+        val startOfLastWeek = startOfToday - 7L * 24 * 60 * 60 * 1000
+
+        val today = mutableListOf<com.example.data.database.ChatSessionEntity>()
+        val yesterday = mutableListOf<com.example.data.database.ChatSessionEntity>()
+        val lastWeek = mutableListOf<com.example.data.database.ChatSessionEntity>()
+        val earlier = mutableListOf<com.example.data.database.ChatSessionEntity>()
+
+        sessions.sortedByDescending { it.timestamp }.forEach { session ->
+            when {
+                session.timestamp >= startOfToday -> today.add(session)
+                session.timestamp >= startOfYesterday -> yesterday.add(session)
+                session.timestamp >= startOfLastWeek -> lastWeek.add(session)
+                else -> earlier.add(session)
+            }
+        }
+
+        listOf(
+            "Today" to today,
+            "Yesterday" to yesterday,
+            "Last Week" to lastWeek,
+            "Earlier" to earlier
+        ).filter { it.second.isNotEmpty() }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -511,7 +586,7 @@ fun MemoryTabContent(viewModel: AssistantViewModel) {
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
                 Text(
-                    text = "A full ledger of your cognitive logs & interactions",
+                    text = "A ledger of your saved conversations",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary.copy(alpha = 0.7f),
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -519,79 +594,71 @@ fun MemoryTabContent(viewModel: AssistantViewModel) {
             }
         }
 
-        // Yesterday Section
-        item {
-            TimelineHeader("Yesterday")
-        }
-        item {
-            TimelineCard(
-                title = "Java Practice",
-                desc = "Reviewed object-oriented inheritance, generics, and lambda functions in Kotlin & Java.",
-                time = "Yesterday, 3:45 PM",
-                accentColor = AccentIndigo
-            )
-        }
-        item {
-            TimelineCard(
-                title = "Resume Review",
-                desc = "Analyzed PDF resume, optimized bullet points for Senior Android Engineer roles.",
-                time = "Yesterday, 11:20 AM",
-                accentColor = AccentPurple
-            )
-        }
-
-        // Last Week Section
-        item {
-            TimelineHeader("Last Week")
-        }
-        item {
-            TimelineCard(
-                title = "Spring Boot API",
-                desc = "Created a mock backend service integrating Spanner DB and Spring Boot Security.",
-                time = "6 days ago",
-                accentColor = AccentCyan
-            )
-        }
-        item {
-            TimelineCard(
-                title = "Database Migration",
-                desc = "Calculated query indexes and planned Room DB migrations for offline states.",
-                time = "Last Tuesday",
-                accentColor = Color(0xFFF59E0B)
-            )
-        }
-
-        // Earlier Section
-        item {
-            TimelineHeader("Earlier")
-        }
-        item {
-            TimelineCard(
-                title = "Career Planning",
-                desc = "Explored system architecture pathways and compiled an expert learning roadmap.",
-                time = "12 days ago",
-                accentColor = Color(0xFF10B981)
-            )
-        }
-
-        // Real Session History Timeline Cards
-        if (sessions.isNotEmpty()) {
+        if (groupedSessions.isEmpty()) {
             item {
-                TimelineHeader("Interactive Chats History")
-            }
-            items(sessions) { session ->
-                val timeStr = remember(session.timestamp) {
-                    SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(Date(session.timestamp))
-                }
-                TimelineCard(
-                    title = session.title,
-                    desc = "Provider: ${session.provider} | Model: ${session.modelName}",
-                    time = timeStr,
-                    accentColor = if (session.provider == "Google Gemini") AccentIndigo else AccentPurple,
-                    onClick = {
-                        viewModel.selectSession(session.id)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                    border = BorderStroke(1.dp, BorderGlassLight)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(AccentIndigo.copy(alpha = 0.12f))
+                                .border(1.dp, AccentIndigo.copy(alpha = 0.3f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = "No saved conversations",
+                                tint = AccentIndigo,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        Text(
+                            text = "No Memories Yet",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Start a conversation with Nova and your chats will appear here, grouped by day.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
                     }
-                )
+                }
+            }
+        } else {
+            groupedSessions.forEach { (label, bucketSessions) ->
+                item(key = "header_$label") {
+                    TimelineHeader(label)
+                }
+                items(items = bucketSessions, key = { it.id }) { session ->
+                    val timeStr = remember(session.timestamp) {
+                        SimpleDateFormat("MMM dd • HH:mm", Locale.getDefault()).format(Date(session.timestamp))
+                    }
+                    TimelineCard(
+                        title = session.title,
+                        desc = "${session.provider} • ${session.modelName} • ${session.personality}",
+                        time = timeStr,
+                        accentColor = if (session.provider == "Google Gemini") AccentIndigo else AccentPurple,
+                        onClick = { viewModel.selectSession(session.id) },
+                        onDelete = { viewModel.deleteSession(session.id) },
+                        deleteTestTag = "memory_delete_session_${session.id}"
+                    )
+                }
             }
         }
     }
@@ -720,7 +787,9 @@ fun TimelineCard(
     desc: String,
     time: String,
     accentColor: Color,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    deleteTestTag: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -755,31 +824,56 @@ fun TimelineCard(
             colors = CardDefaults.cardColors(containerColor = DarkSurface),
             border = BorderStroke(1.dp, BorderGlassLight)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = time,
+                            fontSize = 11.sp,
+                            color = TextSecondary.copy(alpha = 0.7f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = time,
-                        fontSize = 11.sp,
-                        color = TextSecondary.copy(alpha = 0.7f)
+                        text = desc,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (onDelete != null) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = if (deleteTestTag != null) Modifier.testTag(deleteTestTag) else Modifier
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete conversation",
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -996,8 +1090,9 @@ fun GlassBottomNavigation(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp)
-            .padding(bottom = 24.dp)
+            .padding(bottom = 16.dp)
             .height(72.dp)
             .clip(RoundedCornerShape(36.dp))
             .background(Color(0xE60F0F11))

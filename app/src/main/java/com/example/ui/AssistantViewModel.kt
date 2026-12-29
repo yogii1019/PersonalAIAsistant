@@ -12,6 +12,7 @@ import com.example.data.repository.AssistantRepository
 import com.example.util.LanguageDetector
 import com.example.util.VoiceHelper
 import com.example.util.OfflineCommandProcessor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -26,10 +27,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     val themeMode = MutableStateFlow("System")
     val fontSize = MutableStateFlow(16)
     val aiProvider = MutableStateFlow("Google Gemini")
-    val aiModel = MutableStateFlow("gemini-3.5-flash")
+    val aiModel = MutableStateFlow("gemini-4-hydrogen")
     val aiPersonality = MutableStateFlow("Friendly")
     val openaiApiKey = MutableStateFlow("")
-    val geminiApiKey = MutableStateFlow("")
     val ttsVoice = MutableStateFlow("female")
 
     // --- Core Conversation States ---
@@ -105,10 +105,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             themeMode.value = repository.getSetting("theme_mode", "System")
             fontSize.value = repository.getSetting("font_size", "16").toIntOrNull() ?: 16
             aiProvider.value = repository.getSetting("ai_provider", "Google Gemini")
-            aiModel.value = repository.getSetting("ai_model", "gemini-3.5-flash")
+            aiModel.value = repository.getSetting("ai_model", "gemini-4-hydrogen")
             aiPersonality.value = repository.getSetting("ai_personality", "Friendly")
             openaiApiKey.value = repository.getSetting("custom_openai_key", "")
-            geminiApiKey.value = repository.getSetting("custom_gemini_key", "")
             ttsVoice.value = repository.getSetting("tts_voice", "female")
         }
     }
@@ -122,13 +121,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 "ai_provider" -> {
                     aiProvider.value = value
                     // Set default model depending on provider
-                    val defaultModel = if (value == "Google Gemini") "gemini-3.5-flash" else "gpt-4o-mini"
+                    val defaultModel = if (value == "Google Gemini") "gemini-4-hydrogen" else "gpt-4o-mini"
                     updateSetting("ai_model", defaultModel)
                 }
                 "ai_model" -> aiModel.value = value
                 "ai_personality" -> aiPersonality.value = value
                 "custom_openai_key" -> openaiApiKey.value = value
-                "custom_gemini_key" -> geminiApiKey.value = value
                 "tts_voice" -> ttsVoice.value = value
             }
         }
@@ -238,23 +236,32 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             _isGenerating.value = true
             _streamedContent.value = ""
             
-            repository.generateChatResponse(
-                sessionId = sessionId,
-                userPrompt = prompt,
-                mimeType = mimeType,
-                mediaData = mediaData,
-                onChunkReceived = { chunk ->
-                    _streamedContent.value = _streamedContent.value + chunk
-                }
-            )
-            
-            // Speak response if voice option is appropriate
-            val speakResponse = _streamedContent.value
-            val lang = LanguageDetector.detectLanguage(speakResponse)
-            voiceHelper?.speak(speakResponse, lang)
+            try {
+                repository.generateChatResponse(
+                    sessionId = sessionId,
+                    userPrompt = prompt,
+                    mimeType = mimeType,
+                    mediaData = mediaData,
+                    onChunkReceived = { chunk ->
+                        _streamedContent.value = _streamedContent.value + chunk
+                    },
+                    onReset = {
+                        _streamedContent.value = ""
+                    }
+                )
 
-            _isGenerating.value = false
-            _streamedContent.value = ""
+                // Speak response if voice option is appropriate
+                val speakResponse = _streamedContent.value
+                if (speakResponse.isNotBlank() && !speakResponse.startsWith("Error") && !speakResponse.startsWith("Pipeline Error")) {
+                    val lang = LanguageDetector.detectLanguage(speakResponse)
+                    voiceHelper?.speak(speakResponse, lang)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isGenerating.value = false
+                _streamedContent.value = ""
+            }
         }
     }
 
@@ -272,8 +279,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             // detect/use appropriate speaking mode languages if needed
             else -> "en"
         }
-        _isListening.value = true
-        voiceHelper?.startListening(lang)
+        val started = voiceHelper?.startListening(lang) == true
+        _isListening.value = started
+        if (!started) {
+            _micRssLevel.value = 0f
+        }
     }
 
     fun stopListening() {
@@ -304,43 +314,60 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- History Export ---
+    // --- History Export (Markdown) ---
     fun exportChatHistory(sessionId: Long): File? {
-        val sessionList = sessions.value
-        val currentSession = sessionList.find { it.id == sessionId } ?: return null
+        val currentSession = sessions.value.find { it.id == sessionId } ?: return null
         val sessionMessages = messages.value
-        
+
         val exportDir = File(getApplication<Application>().cacheDir, "exports")
         if (!exportDir.exists()) exportDir.mkdirs()
-        
-        val file = File(exportDir, "Nova_Chat_${sessionId}_${System.currentTimeMillis()}.txt")
-        try {
+
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val file = File(exportDir, "Nova_Chat_${sessionId}_${System.currentTimeMillis()}.md")
+
+        return try {
             FileOutputStream(file).use { stream ->
-                val writer = stream.bufferedWriter()
-                writer.write("================ NOVA ASSISTANT CHAT EXPORT ================\n")
-                writer.write("Session Title: ${currentSession.title}\n")
-                writer.write("Provider: ${currentSession.provider} | Model: ${currentSession.modelName}\n")
-                writer.write("Personality: ${currentSession.personality}\n")
-                writer.write("Date: ${Date(currentSession.timestamp)}\n")
-                writer.write("==========================================================\n\n")
-                
-                sessionMessages.forEach { msg ->
-                    val sender = if (msg.role == "user") "USER" else "NOVA ASSISTANT"
-                    val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(msg.timestamp))
-                    writer.write("[$time] $sender:\n")
-                    writer.write("${msg.content}\n")
-                    if (msg.mimeType != null) {
-                        writer.write("[Attachment: ${msg.mimeType}]\n")
+                val writer = stream.bufferedWriter(Charsets.UTF_8)
+                writer.write("# ${currentSession.title}\n\n")
+                writer.write("- **Provider:** ${currentSession.provider}\n")
+                writer.write("- **Model:** ${currentSession.modelName}\n")
+                writer.write("- **Personality:** ${currentSession.personality}\n")
+                writer.write("- **Date:** ${dateFormat.format(Date(currentSession.timestamp))}\n\n")
+                writer.write("---\n\n")
+
+                if (sessionMessages.isEmpty()) {
+                    writer.write("_No messages in this conversation yet._\n")
+                } else {
+                    sessionMessages.forEach { msg ->
+                        val sender = if (msg.role == "user") "User" else "Nova"
+                        val time = timeFormat.format(Date(msg.timestamp))
+                        writer.write("### $sender · $time\n\n")
+                        writer.write("${msg.content}\n\n")
+                        if (msg.mimeType != null) {
+                            writer.write("> Attachment: `${msg.mimeType}`\n\n")
+                        }
                     }
-                    writer.write("\n----------------------------------------------------------\n")
                 }
                 writer.flush()
             }
-            return file
+            file
         } catch (e: Exception) {
             e.printStackTrace()
-            return null
+            null
         }
+    }
+
+    fun clearExportCache(): Int {
+        val exportDir = File(getApplication<Application>().cacheDir, "exports")
+        if (!exportDir.exists() || !exportDir.isDirectory) return 0
+        var deletedCount = 0
+        exportDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.delete()) {
+                deletedCount++
+            }
+        }
+        return deletedCount
     }
 
     // --- Device Information helper ---

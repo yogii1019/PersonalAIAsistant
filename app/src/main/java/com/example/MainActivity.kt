@@ -19,10 +19,13 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OfflineScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.configureAppCheck
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure App Check with launch Intent before any UI, ViewModel, or Firebase call.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val viewModel: AssistantViewModel = viewModel()

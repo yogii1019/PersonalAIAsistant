@@ -1,12 +1,18 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -78,6 +84,20 @@ fun ChatScreen(
     var selectedPdfUri by remember { mutableStateOf<Uri?>(null) }
     var selectedPdfName by remember { mutableStateOf<String?>(null) }
 
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            viewModel.startListening()
+        } else {
+            Toast.makeText(
+                context,
+                "Microphone permission is required for voice input",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     // Launchers for Image and Document selection
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -130,6 +150,11 @@ fun ChatScreen(
         }
     }
 
+    BackHandler {
+        viewModel.stopSpeaking()
+        onNavigateBack()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -169,7 +194,24 @@ fun ChatScreen(
                             onClick = {
                                 val file = viewModel.exportChatHistory(currentSessionId!!)
                                 if (file != null) {
-                                    Toast.makeText(context, "Exported successfully to: ${file.name}", Toast.LENGTH_LONG).show()
+                                    try {
+                                        val contentUri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/markdown"
+                                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                                            putExtra(Intent.EXTRA_SUBJECT, "Nova Chat Transcript")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(shareIntent, "Share Chat Transcript")
+                                        )
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
                                     Toast.makeText(context, "Export failed", Toast.LENGTH_SHORT).show()
                                 }
@@ -435,7 +477,21 @@ fun ChatScreen(
 
                     // Microphone Speak Activator
                     IconButton(
-                        onClick = { viewModel.toggleVoiceListening() },
+                        onClick = {
+                            if (isListening) {
+                                viewModel.stopListening()
+                            } else {
+                                val hasPermission = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPermission) {
+                                    viewModel.startListening()
+                                } else {
+                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .background(
                                 if (isListening) AccentCyan.copy(alpha = 0.15f) else Color.Transparent,
@@ -707,6 +763,7 @@ fun MarkdownText(
 
 @Composable
 fun CodeBlock(code: String, isStreaming: Boolean = false) {
+    val context = LocalContext.current
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     val infiniteTransition = rememberInfiniteTransition("code_cursor")
     val cursorAlpha by infiniteTransition.animateFloat(
@@ -743,14 +800,15 @@ fun CodeBlock(code: String, isStreaming: Boolean = false) {
                 IconButton(
                     onClick = {
                         clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(code))
+                        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.testTag("copy_code_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = "Copy Code",
                         tint = TextSecondary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

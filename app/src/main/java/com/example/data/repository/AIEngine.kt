@@ -1,24 +1,59 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.Log
-import com.example.BuildConfig
 import com.example.data.database.ChatMessageEntity
-import com.example.data.network.ApiService
-import com.example.data.network.RetrofitClient
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+
+private const val GEMINI_TAG = "GeminiEngine"
+private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+private const val FLASH_MODEL_NAME = "gemini-3.8-flash"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
 
 interface AIEngine {
     val providerName: String
@@ -29,12 +64,86 @@ interface AIEngine {
         userPrompt: String,
         mimeType: String?,
         mediaData: String?,
-        onChunkReceived: (String) -> Unit
+        onChunkReceived: (String) -> Unit,
+        onReset: () -> Unit = {}
     ): String
 }
 
 class GeminiEngine : AIEngine {
     override val providerName = "Google Gemini"
+
+    private val fallbackTemplate by lazy {
+        // Eager evaluation avoided until first inference.
+        { prompt: String ->
+            createModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL, prompt)
+        }
+    }
+
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemPrompt: String
+    ): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                temperature = 0.7f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = content { text(systemPrompt) }
+        )
+
+    private fun resolvePrimaryModelConfig(storedModel: String): Pair<String, ThinkingLevel> {
+        return when (storedModel) {
+            FALLBACK_MODEL_NAME -> FALLBACK_MODEL_NAME to ThinkingLevel.MINIMAL
+            FLASH_MODEL_NAME -> FLASH_MODEL_NAME to ThinkingLevel.LOW
+            PRIMARY_MODEL_NAME -> PRIMARY_MODEL_NAME to ThinkingLevel.LOW
+            else -> PRIMARY_MODEL_NAME to ThinkingLevel.LOW
+        }
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private fun decodeBitmapOrNull(mediaData: String?): android.graphics.Bitmap? {
+        if (mediaData.isNullOrBlank()) return null
+        return try {
+            val bytes = Base64.decode(mediaData, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            Log.w(GEMINI_TAG, "Failed to decode attached image bitmap", e)
+            null
+        }
+    }
+
+    private fun buildContent(role: String? = null, textValue: String, mediaData: String?): Content {
+        val bitmap = decodeBitmapOrNull(mediaData)
+        return if (role != null) {
+            content(role = role) {
+                if (bitmap != null) image(bitmap)
+                text(textValue)
+            }
+        } else {
+            content {
+                if (bitmap != null) image(bitmap)
+                text(textValue)
+            }
+        }
+    }
 
     override suspend fun generateResponseStream(
         context: Context,
@@ -43,135 +152,89 @@ class GeminiEngine : AIEngine {
         userPrompt: String,
         mimeType: String?,
         mediaData: String?,
-        onChunkReceived: (String) -> Unit
+        onChunkReceived: (String) -> Unit,
+        onReset: () -> Unit
     ): String = withContext(Dispatchers.IO) {
-        val customKey = SecureStorage.decryptString(context, "custom_gemini_key", "")
-        val apiKey = if (customKey.isNotEmpty()) customKey else BuildConfig.GEMINI_API_KEY
-        val modelName = SecureStorage.decryptString(context, "ai_model", "gemini-3.5-flash")
+        val storedModel = SecureStorage.decryptString(context, "ai_model", PRIMARY_MODEL_NAME)
+        val (primaryName, primaryLevel) = resolvePrimaryModelConfig(storedModel)
 
-        if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY") {
-            val error = "Error: Gemini API key is missing. Please configure your key in Settings."
-            onChunkReceived(error)
-            return@withContext error
+        // Exclude the latest user message that AssistantRepository just persisted before calling us.
+        val priorHistory = if (history.isNotEmpty() && history.last().role == "user" && history.last().content == userPrompt) {
+            history.dropLast(1)
+        } else {
+            history
+        }
+
+        val chatHistory = priorHistory.map { msg ->
+            buildContent(
+                role = if (msg.role == "user") "user" else "model",
+                textValue = msg.content,
+                mediaData = msg.mediaData
+            )
+        }
+        val latestMessageContent = buildContent(
+            role = null,
+            textValue = userPrompt,
+            mediaData = mediaData
+        )
+
+        val primaryModel = createModel(primaryName, primaryLevel, systemPrompt)
+        val fallbackModel = if (primaryName == FALLBACK_MODEL_NAME) null else fallbackTemplate(systemPrompt)
+        var emittedPrimaryChunk = false
+
+        suspend fun streamFrom(model: GenerativeModel, isPrimary: Boolean): String {
+            val chat = model.startChat(history = chatHistory)
+            val accumulated = StringBuilder()
+            chat.sendMessageStream(latestMessageContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    if (isPrimary) emittedPrimaryChunk = true
+                    accumulated.append(delta)
+                    onChunkReceived(delta)
+                }
+            }
+            return accumulated.toString()
         }
 
         try {
-            // Construct request JSON manually to avoid tight model mapping coupling
-            val requestJson = JSONObject()
-            
-            // System instructions
-            val systemInstruction = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
-            requestJson.put("systemInstruction", systemInstruction)
-
-            // Configuration
-            val genConfig = JSONObject().put("temperature", 0.7)
-            requestJson.put("generationConfig", genConfig)
-
-            // Content array (History + current user prompt)
-            val contentsArray = JSONArray()
-
-            // 1. Map history
-            history.forEach { msg ->
-                val contentObj = JSONObject()
-                contentObj.put("role", if (msg.role == "user") "user" else "model")
-                
-                val partsArray = JSONArray()
-                // Append media inline data if exists
-                if (msg.mimeType != null && msg.mediaData != null) {
-                    val inlineData = JSONObject()
-                        .put("mimeType", msg.mimeType)
-                        .put("data", msg.mediaData)
-                    partsArray.put(JSONObject().put("inlineData", inlineData))
+            val result = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { streamFrom(primaryModel, isPrimary = true) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (fallbackModel == null) throw e
+                Log.w(GEMINI_TAG, "Primary model $primaryName timed out; failing over to $FALLBACK_MODEL_NAME", e)
+                if (emittedPrimaryChunk) onReset()
+                withTimeout(FALLBACK_TIMEOUT_MS) { streamFrom(fallbackModel, isPrimary = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (fallbackModel == null || !isTransientAiFailure(e)) {
+                    throw e
                 }
-                partsArray.put(JSONObject().put("text", msg.content))
-                contentObj.put("parts", partsArray)
-                contentsArray.put(contentObj)
+                Log.w(GEMINI_TAG, "Primary model $primaryName hit transient error; failing over to $FALLBACK_MODEL_NAME", e)
+                if (emittedPrimaryChunk) onReset()
+                withTimeout(FALLBACK_TIMEOUT_MS) { streamFrom(fallbackModel, isPrimary = false) }
             }
 
-            // 2. Append current input
-            val latestContentObj = JSONObject().put("role", "user")
-            val latestPartsArray = JSONArray()
-            if (mimeType != null && mediaData != null) {
-                val inlineData = JSONObject()
-                    .put("mimeType", mimeType)
-                    .put("data", mediaData)
-                latestPartsArray.put(JSONObject().put("inlineData", inlineData))
+            if (result.isBlank()) {
+                val emptyMsg = "Error: Model returned an empty response. Please try again."
+                onChunkReceived(emptyMsg)
+                return@withContext emptyMsg
             }
-            latestPartsArray.put(JSONObject().put("text", userPrompt))
-            latestContentObj.put("parts", latestPartsArray)
-            contentsArray.put(latestContentObj)
-
-            requestJson.put("contents", contentsArray)
-
-            val streamUrl = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?key=$apiKey"
-            
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .build()
-
-            val body = requestJson.toString().toRequestBody("application/json".toMediaType())
-            val request = Request.Builder()
-                .url(streamUrl)
-                .post(body)
-                .build()
-
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                val errorBody = response.body?.string() ?: ""
-                val msg = "Error connecting to Gemini API ($modelName): ${response.code} $errorBody"
-                onChunkReceived(msg)
-                return@withContext msg
-            }
-
-            val responseBody = response.body ?: throw Exception("Null response body")
-            return@withContext parseGeminiStream(responseBody, onChunkReceived)
+            return@withContext result
+        } catch (e: TimeoutCancellationException) {
+            Log.e(GEMINI_TAG, "Gemini streaming timed out", e)
+            val msg = "Error: Request timed out. Please check your connection and try again."
+            onChunkReceived(msg)
+            return@withContext msg
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            val msg = "Gemini Stream Error: ${e.localizedMessage ?: "Connection Timeout"}"
+            Log.e(GEMINI_TAG, "Firebase AI Logic streaming failed", e)
+            val msg = "Error: ${e.localizedMessage ?: "Failed to generate response via Firebase AI Logic."}"
             onChunkReceived(msg)
             return@withContext msg
         }
-    }
-
-    private fun parseGeminiStream(responseBody: ResponseBody, onChunk: (String) -> Unit): String {
-        val reader = BufferedReader(InputStreamReader(responseBody.byteStream()))
-        var line: String?
-        val stringBuilder = StringBuilder()
-        val fullTextBuilder = StringBuilder()
-
-        while (reader.readLine().also { line = it } != null) {
-            val trimmed = line?.trim() ?: continue
-            stringBuilder.append(trimmed)
-            try {
-                var jsonStr = stringBuilder.toString()
-                if (jsonStr.startsWith("[")) jsonStr = jsonStr.substring(1)
-                if (jsonStr.endsWith("]")) jsonStr = jsonStr.substring(0, jsonStr.length - 1)
-                if (jsonStr.startsWith(",")) jsonStr = jsonStr.substring(1)
-                jsonStr = jsonStr.trim()
-
-                if (jsonStr.startsWith("{") && jsonStr.endsWith("}")) {
-                    val json = JSONObject(jsonStr)
-                    val candidates = json.optJSONArray("candidates")
-                    if (candidates != null && candidates.length() > 0) {
-                        val firstCandidate = candidates.getJSONObject(0)
-                        val content = firstCandidate.optJSONObject("content")
-                        val parts = content?.optJSONArray("parts")
-                        if (parts != null && parts.length() > 0) {
-                            val part = parts.getJSONObject(0)
-                            val text = part.optString("text")
-                            if (text.isNotEmpty()) {
-                                onChunk(text)
-                                fullTextBuilder.append(text)
-                            }
-                        }
-                    }
-                    stringBuilder.setLength(0) // Clear buffer as it parsed successfully
-                }
-            } catch (e: Exception) {
-                // Keep accumulating incomplete JSON chunks
-            }
-        }
-        return fullTextBuilder.toString()
     }
 }
 
@@ -185,7 +248,8 @@ class OpenAiEngine : AIEngine {
         userPrompt: String,
         mimeType: String?,
         mediaData: String?,
-        onChunkReceived: (String) -> Unit
+        onChunkReceived: (String) -> Unit,
+        onReset: () -> Unit
     ): String = withContext(Dispatchers.IO) {
         val apiKey = SecureStorage.decryptString(context, "custom_openai_key", "")
         val modelName = SecureStorage.decryptString(context, "ai_model", "gpt-4o-mini")
@@ -314,7 +378,8 @@ class OllamaEngine : AIEngine {
         userPrompt: String,
         mimeType: String?,
         mediaData: String?,
-        onChunkReceived: (String) -> Unit
+        onChunkReceived: (String) -> Unit,
+        onReset: () -> Unit
     ): String = withContext(Dispatchers.IO) {
         val baseAddress = SecureStorage.decryptString(context, "ollama_url", "http://10.0.2.2:11434")
         val modelName = SecureStorage.decryptString(context, "ai_model", "llama3")

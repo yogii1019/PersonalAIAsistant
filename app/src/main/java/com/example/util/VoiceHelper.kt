@@ -1,13 +1,16 @@
 package com.example.util
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.util.*
 
 class VoiceHelper(
@@ -65,11 +68,27 @@ class VoiceHelper(
     }
 
     // --- Speech To Text (STT) ---
-    fun startListening(languageCode: String = "en") {
+    fun startListening(languageCode: String = "en"): Boolean {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            Log.w("VoiceHelper", "RECORD_AUDIO permission not granted")
+            onError("Microphone permission required")
+            return false
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(context) || speechRecognizer == null) {
+            Log.w("VoiceHelper", "SpeechRecognizer is unavailable on this device")
+            onError("Speech recognition unavailable")
+            return false
+        }
+
         stopSpeaking()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            
+
             val localeStr = when (languageCode.lowercase()) {
                 "ta" -> "ta-IN"
                 "hi" -> "hi-IN"
@@ -83,12 +102,17 @@ class VoiceHelper(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
 
-        try {
+        return try {
             speechRecognizer?.startListening(intent)
+            true
+        } catch (e: SecurityException) {
+            Log.e("VoiceHelper", "Missing permission to start listening", e)
+            onError("Microphone permission required")
+            false
         } catch (e: Exception) {
             Log.e("VoiceHelper", "Failed to start listening", e)
-            // Fallback simulation in case speech recognition is unavailable on emulator/device
-            simulateSpeechRecognition()
+            onError("Failed to start speech recognition")
+            false
         }
     }
 
@@ -155,20 +179,4 @@ class VoiceHelper(
     }
 
     override fun onEvent(eventType: Int, params: Bundle?) {}
-
-    // Fallback simulation helper
-    private fun simulateSpeechRecognition() {
-        val simulatedPhrases = listOf(
-            "Hello Nova, what is the weather like today?",
-            "Can you tell me a motivational quote?",
-            "What is artificial intelligence?",
-            "How does the Room database work in Android?",
-            "Explain Jetpack Compose state management.",
-            "வணக்கம் நோவா, எப்படி இருக்கிறீர்கள்?", // Tamil
-            "नमस्ते नोवा, आज का दिन कैसा है?", // Hindi
-            "ഹലോ നോവ, സുഖമാണോ?" // Malayalam
-        )
-        val phrase = simulatedPhrases.random()
-        onSpeechResults(phrase)
-    }
 }

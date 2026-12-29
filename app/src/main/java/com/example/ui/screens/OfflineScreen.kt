@@ -259,9 +259,7 @@ fun NotesTab(viewModel: AssistantViewModel) {
                                     )
                                     IconButton(
                                         onClick = { viewModel.deleteOfflineNote(note.id) },
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .testTag("delete_note_btn_${note.id}")
+                                        modifier = Modifier.testTag("delete_note_btn_${note.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,

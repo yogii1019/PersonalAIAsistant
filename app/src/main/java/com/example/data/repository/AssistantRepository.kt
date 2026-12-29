@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.data.database.*
 import com.example.util.PdfTextExtractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -145,7 +146,8 @@ class AssistantRepository(private val context: Context) {
         userPrompt: String,
         mimeType: String? = null,
         mediaData: String? = null,
-        onChunkReceived: (String) -> Unit
+        onChunkReceived: (String) -> Unit,
+        onReset: () -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         try {
             // 1. Load configuration securely
@@ -185,7 +187,8 @@ class AssistantRepository(private val context: Context) {
                 userPrompt = userPrompt,
                 mimeType = mimeType,
                 mediaData = mediaData,
-                onChunkReceived = onChunkReceived
+                onChunkReceived = onChunkReceived,
+                onReset = onReset
             )
 
             // 5. Commit response stream back to memory
@@ -199,6 +202,8 @@ class AssistantRepository(private val context: Context) {
                 // If the stream returned an error code, register it in the chat
                 insertMessage(sessionId, "assistant", fullResponseText)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AssistantRepository", "Error in pipeline execution", e)
             val errorMsg = "Pipeline Error: ${e.localizedMessage ?: "Process failed. Please verify credentials."}"

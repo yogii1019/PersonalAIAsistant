@@ -45,21 +45,14 @@ fun SettingsScreen(
     val fontSizeVal by viewModel.fontSize.collectAsState()
     val ttsVoiceVal by viewModel.ttsVoice.collectAsState()
     val openaiApiKeyVal by viewModel.openaiApiKey.collectAsState()
-    val geminiApiKeyVal by viewModel.geminiApiKey.collectAsState()
 
     var showApiKeyInput by remember { mutableStateOf(false) }
     var apiKeyText by remember { mutableStateOf(openaiApiKeyVal) }
     var apiKeyVisible by remember { mutableStateOf(false) }
 
-    var geminiApiKeyText by remember { mutableStateOf(geminiApiKeyVal) }
-    var geminiApiKeyVisible by remember { mutableStateOf(false) }
-
-    // Sync input box when db loads
+    // Sync input box when storage loads
     LaunchedEffect(openaiApiKeyVal) {
         apiKeyText = openaiApiKeyVal
-    }
-    LaunchedEffect(geminiApiKeyVal) {
-        geminiApiKeyText = geminiApiKeyVal
     }
 
     Scaffold(
@@ -130,13 +123,20 @@ fun SettingsScreen(
                     Text("Cognitive Model", fontWeight = FontWeight.Bold, color = AccentCyan)
                     
                     val modelsList = if (provider == "Google Gemini") {
-                        listOf("gemini-3.5-flash", "gemini-3.1-pro-preview")
+                        listOf(
+                            "gemini-4-hydrogen" to "Default • Smart reasoning & fast streaming",
+                            "gemini-3.5-flash-lite" to "Ultra Fast • Lightweight fallback model",
+                            "gemini-3.8-flash" to "Balanced • Multimodal Flash performance"
+                        )
                     } else {
-                        listOf("gpt-4o-mini", "gpt-4o")
+                        listOf(
+                            "gpt-4o-mini" to "Fast & cost-effective OpenAI model",
+                            "gpt-4o" to "Flagship multimodal OpenAI model"
+                        )
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        modelsList.forEach { item ->
+                        modelsList.forEach { (item, subtitle) ->
                             val selected = model == item
                             Row(
                                 modifier = Modifier
@@ -154,11 +154,18 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = item,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 if (selected) {
                                     Icon(
                                         imageVector = Icons.Default.Check,
@@ -179,7 +186,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("OpenAI API Key Integration", fontWeight = FontWeight.Bold, color = AccentRed)
                         Text(
-                            text = "To query OpenAI providers directly, input your secure key. Keys are persisted only inside your private Android Room database.",
+                            text = "To query OpenAI providers directly, input your key. Keys are encrypted on-device with Android Keystore.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -226,54 +233,33 @@ fun SettingsScreen(
                 }
             }
 
-            // Gemini Custom API Key Field (Displays when Google Gemini chosen)
+            // Gemini Firebase AI Logic Info Card
             if (provider == "Google Gemini") {
                 SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Google Gemini API Key Integration", fontWeight = FontWeight.Bold, color = AccentIndigo)
-                        Text(
-                            text = "To query Gemini models directly, you can input your secure key here. Keys are persisted only inside your private Android Room database.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Secured by Firebase AI Logic",
+                            tint = AccentIndigo,
+                            modifier = Modifier.size(28.dp)
                         )
-                        
-                        TextField(
-                            value = geminiApiKeyText,
-                            onValueChange = { geminiApiKeyText = it },
-                            placeholder = { Text("AIzaSy...") },
-                            visualTransformation = if (geminiApiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { geminiApiKeyVisible = !geminiApiKeyVisible }) {
-                                    Icon(
-                                        imageVector = if (geminiApiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = null
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("gemini_key_input"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.background,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.background,
-                                focusedIndicatorColor = AccentIndigo,
-                                unfocusedIndicatorColor = BorderGlass
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Connected via Firebase AI Logic",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
-                        )
-
-                        Button(
-                            onClick = {
-                                viewModel.updateSetting("custom_gemini_key", geminiApiKeyText.trim())
-                                Toast.makeText(context, "Gemini API Key Secured", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo),
-                            modifier = Modifier
-                                .align(Alignment.End)
-                                .testTag("save_gemini_key_btn"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Secure Key")
+                            Text(
+                                text = "Gemini is securely protected by Firebase App Check. No manual API key is required.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -465,7 +451,13 @@ fun SettingsScreen(
 
                     Button(
                         onClick = {
-                            Toast.makeText(context, "Temporary cache files optimized and purged.", Toast.LENGTH_SHORT).show()
+                            val deletedCount = viewModel.clearExportCache()
+                            val message = if (deletedCount == 0) {
+                                "Cache is already clean."
+                            } else {
+                                "Cleared $deletedCount cached export file${if (deletedCount == 1) "" else "s"}."
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                         modifier = Modifier
