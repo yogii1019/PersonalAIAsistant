@@ -1,21 +1,35 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# NOVA
 
-# Run and deploy your AI Studio app
+Native Kotlin / Jetpack Compose personal assistant, originally developed in Google AI Studio.
 
-This contains everything you need to run your app locally.
+## Build prerequisites
 
-View your app in AI Studio: https://ai.studio/apps/0a703c57-d300-4c32-abc1-77727680dab0
+- Android Studio with JDK 17 or newer.
+- Android SDK Platform 36.1 and Android SDK command-line tools.
+- Gradle 9.3.1 (pinned to match AGP 9.1.1). The exported project does not yet include a Gradle wrapper.
 
-## Run Locally
+Open the repository root in Android Studio and select the local Gradle 9.3.1 distribution. The default Android debug signing key works when the optional AI Studio debug.keystore is absent. Do not commit keystores.
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+From a terminal with Gradle and the Android SDK configured:
 
+```sh
+gradle :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+For an authorized Android device or emulator:
+
+```sh
+gradle :app:connectedDebugAndroidTest
+```
+
+## Gemini and App Check
+
+Gemini is called through Firebase AI Logic, not a raw Gemini API key. For device inference outside AI Studio, configure your authorized Firebase project for application ID `com.aistudio.nova.yzkxmp`, provide the project-specific `app/google-services.json` locally if required, and register the debug signing identity/App Check token through Firebase. Release attestation must be verified separately. Never publish debug tokens, private API keys, service-account credentials, or signing keys. The optional OpenAI provider accepts a manually configured key.
+
+The CI build does not require live Firebase credentials; passing CI is not proof of live Gemini or App Check functionality.
+
+AI Studio project: https://ai.studio/apps/0a703c57-d300-4c32-abc1-77727680dab0
+
+## Development
+
+NOVA-001 establishes the synced AI Studio source and a reproducible build/test baseline. Preserve the existing Compose UI and Room data model. Use feature branches and require a successful build and test run before merging. Test voice, chat persistence, sharing and App Check on a physical device before release.
