@@ -4,7 +4,7 @@ Native Kotlin / Jetpack Compose personal assistant, originally developed in Goog
 
 ## Build prerequisites
 
-- Android Studio with JDK 17 or newer.
+- Android Studio with JDK 21 (required for Robolectric API 36 tests).
 - Android SDK Platform 36.1 and Android SDK command-line tools.
 - Gradle 9.3.1 (pinned to match AGP 9.1.1). The exported project does not yet include a Gradle wrapper.
 
