@@ -108,13 +108,31 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             aiModel.value = repository.getSetting("ai_model", "gemini-4-hydrogen")
             aiPersonality.value = repository.getSetting("ai_personality", "Friendly")
             openaiApiKey.value = repository.getSetting("custom_openai_key", "")
+            // Migrate any legacy secrets even for providers not currently selected.
+            repository.getSetting("custom_gemini_key", "")
+            repository.getSetting("ollama_url", "")
             ttsVoice.value = repository.getSetting("tts_voice", "female")
         }
     }
 
-    fun updateSetting(key: String, value: String) {
+    private val _settingError = MutableStateFlow<String?>(null)
+    val settingError = _settingError.asStateFlow()
+
+    fun dismissSettingError() { _settingError.value = null }
+
+    fun updateSetting(key: String, value: String, onSaved: (() -> Unit)? = null) {
         viewModelScope.launch {
-            repository.saveSetting(key, value)
+            val saved = try {
+                repository.saveSetting(key, value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!saved) {
+                _settingError.value = "Unable to save setting securely. Please retry."
+                return@launch
+            }
             when (key) {
                 "theme_mode" -> themeMode.value = value
                 "font_size" -> fontSize.value = value.toIntOrNull() ?: 16
@@ -129,6 +147,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 "custom_openai_key" -> openaiApiKey.value = value
                 "tts_voice" -> ttsVoice.value = value
             }
+            onSaved?.invoke()
         }
     }
 

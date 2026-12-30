@@ -24,17 +24,18 @@ class AssistantRepository(private val context: Context) {
     // --- Secure Settings Storage Helpers ---
     suspend fun getSetting(key: String, defaultValue: String): String {
         return if (isSecureKey(key)) {
-            SecureStorage.decryptString(context, key, defaultValue)
+            withContext(Dispatchers.IO) { SecureStorage.decryptString(context, key, defaultValue) }
         } else {
             settingDao.getSetting(key)?.value ?: defaultValue
         }
     }
 
-    suspend fun saveSetting(key: String, value: String) {
-        if (isSecureKey(key)) {
-            SecureStorage.encryptString(context, key, value)
+    suspend fun saveSetting(key: String, value: String): Boolean {
+        return if (isSecureKey(key)) {
+            withContext(Dispatchers.IO) { SecureStorage.encryptString(context, key, value) }
         } else {
             settingDao.insertSetting(SettingEntity(key, value))
+            true
         }
     }
 
@@ -205,8 +206,8 @@ class AssistantRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("AssistantRepository", "Error in pipeline execution", e)
-            val errorMsg = "Pipeline Error: ${e.localizedMessage ?: "Process failed. Please verify credentials."}"
+            Log.e("AssistantRepository", "Error in pipeline execution")
+            val errorMsg = "Pipeline Error: Process failed. Please check settings and try again."
             onChunkReceived(errorMsg)
             insertMessage(sessionId, "assistant", errorMsg)
         }
